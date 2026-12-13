@@ -284,6 +284,8 @@ export function createBridge(ctx: BridgeContext | undefined, config: BridgeConfi
   let stopped = false
   const footerLifecycle = new AbortController()
   let writing = Promise.resolve()
+  let dirtyState: Promise<void> | undefined
+  let dirtyDiagnostics: Promise<void> | undefined
   let configuring = Promise.resolve()
   const nativeSender = createNativeSender({
     route: sessionId => {
@@ -1086,8 +1088,14 @@ export function createBridge(ctx: BridgeContext | undefined, config: BridgeConfi
     if (failed || liveConfig().logLevel !== 'WARN') {
       await appendRotated('activity.log', { level: failed ? 'WARN' : 'INFO', kind: entry.kind, type: entry.type, failed, requestId: safeLogId(entry.requestId), cardId: safeLogId(entry.cardId), toolCallId: safeLogId(entry.toolCallId), messageId: safeLogId(entry.messageId), sessionId: safeLogId(entry.sessionId), stage: safeLogId(entry.stage), errorCode: typeof entry.errorCode === 'number' ? entry.errorCode : safeLogId(entry.errorCode) })
     }
-    await mkdir(dirname(statePath), { recursive: true })
-    await writeFile(join(dirname(statePath), 'diagnostics.json'), JSON.stringify({ ...diagnostic, credentialsVerified: false, at: new Date().toISOString(), configured: Boolean(liveConfig().appId && liveConfig().appSecret), connected: getConnectionStatus(connection).online === true, pending: pending.size, retainedResults: outbox.size, lastEvent: entry.kind, failed: Boolean(entry.error) }))
+    if (!dirtyDiagnostics) {
+      dirtyDiagnostics = new Promise<void>((resolve) => setTimeout(resolve, 500)).then(async () => {
+        dirtyDiagnostics = undefined
+        await mkdir(dirname(statePath), { recursive: true })
+        await writeFile(join(dirname(statePath), 'diagnostics.json'), JSON.stringify({ ...diagnostic, credentialsVerified: false, at: new Date().toISOString(), configured: Boolean(liveConfig().appId && liveConfig().appSecret), connected: getConnectionStatus(connection).online === true, pending: pending.size, retainedResults: outbox.size, lastEvent: entry.kind, failed: Boolean(entry.error) }))
+      }).catch(() => {})
+      writing = writing.catch(() => {}).then(() => dirtyDiagnostics)
+    }
   }
 
   async function recordUnauthorized(event: RoutedFeishuEvent) {
@@ -2511,8 +2519,8 @@ export function createBridge(ctx: BridgeContext | undefined, config: BridgeConfi
     }
   }
 
-  function saveState() {
-    const body = {
+  function buildStateBody() {
+    return {
       nativeDeliveries: nativeSender.snapshot(),
       questionState: questions.snapshot(),
       seen: [...seen], outbox: [...outbox.values()].map(record => ({ ...record, card: cardReference(record.card) })),
@@ -2528,13 +2536,22 @@ export function createBridge(ctx: BridgeContext | undefined, config: BridgeConfi
         sessions: value.sessions,
       }])),
     }
-    const serialized = JSON.stringify(body, null, 2)
-    writing = writing.catch(() => {}).then(async () => {
-      await mkdir(dirname(statePath), { recursive: true })
-      await writeFile(statePath + '.tmp', serialized, { mode: 0o600 })
-      await rename(statePath + '.tmp', statePath)
-    })
-    return writing
+  }
+
+  function saveState() {
+    if (!dirtyState) {
+      // 合并写入：120ms 内的多次变更只落盘一次；序列化在写入时才做，去掉 pretty-print。
+      dirtyState = new Promise<void>((resolve) => setTimeout(resolve, 120)).then(async () => {
+        dirtyState = undefined
+        const serialized = JSON.stringify(buildStateBody())
+        await mkdir(dirname(statePath), { recursive: true })
+        await writeFile(statePath + '.tmp', serialized, { mode: 0o600 })
+        await rename(statePath + '.tmp', statePath)
+        await appendFile(join(dirname(statePath), 'state-writes.log'), `${new Date().toISOString()} ${serialized.length}\n`).catch(() => {})
+      })
+      writing = writing.catch(() => {}).then(() => dirtyState)
+    }
+    return dirtyState
   }
 
   async function safeReply(event: Pick<MessageRoute, 'messageId'>, text: string, reply = replyText) {
