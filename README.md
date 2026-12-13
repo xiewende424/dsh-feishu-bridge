@@ -122,3 +122,15 @@ npm test
 ## 许可证
 
 本项目采用 [MIT 许可证](LICENSE)，允许商用。分发副本或软件的重要部分时，须保留版权声明和许可证文本。
+
+---
+
+## DSH 0.3.x 兼容分支（dsh03）
+
+本仓库的 `dsh03` 分支是对上游 `@fsyyft-ai/dsh-feishu-bridge` 的兼容性改造，用于 **DSH 0.3.0-rc.1**：
+
+- 将 `engines.dsh` 从 `>=0.2.2-rc.5 <0.3.0-0` 放宽为 `>=0.2.2-rc.5 <0.4.0-0`
+- 版本号标记为 `0.1.7-dsh03.1`
+- 已实测：0.3.0-rc.1 下插件可正常加载（`fiberPhase: active`），入站/出站均正常，宿主服务（`sessionController` / `agents` / `attachments` / `sessionProjections`）签名未变，无需改动运行时代码
+
+上游 engines 上限把插件挡在 0.3 之外（升级后插件被静默停用、飞书只进不出），已在 [upstream issue #1](https://github.com/fsyyft-ai/dsh-feishu-bridge/issues/1) 反馈。
